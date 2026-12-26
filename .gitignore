@@ -14,6 +14,7 @@ htmlcov/
 demo_workspace/
 *_out/
 cbom*.json
+*cbom*.json
 *.sarif
 
 # Keys & secrets
@@ -23,8 +24,12 @@ cbom*.json
 *.pfx
 *.jks
 *.keystore
+*.ppk
+*.kdbx
 id_rsa*
 id_ed25519*
+id_ecdsa*
+id_dsa*
 .env
 .env.*
 !.env.example

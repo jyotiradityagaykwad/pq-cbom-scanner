@@ -11,13 +11,20 @@ from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from cryptography.x509.oid import NameOID
 
 
+from .fs_safe import is_reparse_or_symlink
+
+
 def generate_demo_workspace(out_dir: Path) -> Path:
     """Create a fresh synthetic workspace mixing legacy, classical, and PQC-ready artifacts."""
+    if out_dir.exists() and is_reparse_or_symlink(out_dir):
+        raise FileExistsError(f"Refusing to create demo inside symlink/reparse point: {out_dir}")
     if out_dir.is_symlink():
         raise FileExistsError(f"Refusing to create demo inside symlink: {out_dir}")
-    if out_dir.exists() and any(out_dir.iterdir()):
-        raise FileExistsError(f"Demo output directory must be empty or non-existent: {out_dir}")
-    out_dir.mkdir(parents=True, exist_ok=False)
+    if out_dir.exists():
+        if not out_dir.is_dir() or any(out_dir.iterdir()):
+            raise FileExistsError(f"Demo output directory must be empty or non-existent: {out_dir}")
+    else:
+        out_dir.mkdir(parents=True, exist_ok=False)
 
     # 1. Legacy vulnerable Python app snippet
     (out_dir / "legacy_auth.py").write_text(
