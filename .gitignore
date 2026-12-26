@@ -1,0 +1,33 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local demos & generated outputs
+demo_workspace/
+*_out/
+cbom*.json
+*.sarif
+
+# Keys & secrets
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa*
+id_ed25519*
+.env
+.env.*
+!.env.example
+
+.DS_Store
+Thumbs.db

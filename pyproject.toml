@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pq-cbom-scanner"
+version = "1.0.0"
+description = "Kali-native Post-Quantum Cryptography (PQC) inventory, CycloneDX 1.6 CBOM, SARIF 2.1.0, and authorized TLS/X.509/SSH auditor."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [
+  { name = "Jyotiraditya Gaykwad", email = "jyotiradityagaykwad@gmail.com" },
+]
+keywords = ["pqc", "post-quantum", "cbom", "cyclonedx", "sarif", "cryptography", "kali-linux", "tls-audit"]
+dependencies = [
+  "cryptography>=42.0.5,<53.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0,<10.0"]
+
+[project.scripts]
+pq-cbom = "pq_cbom.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
