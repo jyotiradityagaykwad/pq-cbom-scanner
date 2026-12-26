@@ -1,14 +1,18 @@
-"""Safe filesystem traversal, sanitization, and atomic non-symlink writes."""
+"""Safe filesystem traversal, full ANSI/control sanitization, and atomic writes."""
 
 from __future__ import annotations
 
 import os
 import re
 import stat
+import tempfile
 from pathlib import Path
 from typing import Iterator, Set
 
-_CTRL_BIDI_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+# Strip full ANSI CSI and OSC escape sequences BEFORE stripping bare control/bidi chars
+_ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CTRL_BIDI_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
 _REPARSE_ATTR = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 
 SKIP_DIRS: Set[str] = {
@@ -27,9 +31,12 @@ SKIP_DIRS: Set[str] = {
 
 
 def sanitize_text(val: object, max_len: int = 200) -> str:
-    """Strip ASCII control, ANSI escape, and Unicode bidi characters."""
+    """Strip ANSI CSI/OSC escapes, ASCII control chars, and Unicode bidi overrides."""
     s = val if isinstance(val, str) else str(val)
-    return _CTRL_BIDI_RE.sub("", s).strip()[:max_len]
+    s = _ANSI_OSC_RE.sub("", s)
+    s = _ANSI_CSI_RE.sub("", s)
+    s = _CTRL_BIDI_RE.sub("", s)
+    return s.strip()[:max_len]
 
 
 def is_reparse_or_symlink(path: Path) -> bool:
@@ -46,12 +53,12 @@ def is_reparse_or_symlink(path: Path) -> bool:
 
 
 def iter_safe_files(root: Path, max_files: int = 10_000) -> Iterator[Path]:
-    """Walk `root` safely without following symlinks or Windows junctions."""
+    """Walk `root` safely without following symlinks or Windows NTFS junctions."""
+    if is_reparse_or_symlink(root):
+        raise ValueError(f"Refusing to traverse symlink/reparse root: {root}")
     root_res = root.resolve()
     if not root_res.exists() or not root_res.is_dir():
         raise FileNotFoundError(f"Directory does not exist: {root}")
-    if is_reparse_or_symlink(root):
-        raise ValueError(f"Refusing to traverse symlink/reparse root: {root}")
 
     count = 0
     for dirpath, dirnames, filenames in os.walk(root_res, topdown=True, followlinks=False):
@@ -74,13 +81,23 @@ def iter_safe_files(root: Path, max_files: int = 10_000) -> Iterator[Path]:
 
 
 def read_bounded_bytes(path: Path, max_bytes: int) -> bytes:
-    """Open regular file safely (no symlinks) and read up to `max_bytes`."""
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    """Open a regular non-symlink file safely and read up to `max_bytes`."""
+    if is_reparse_or_symlink(path):
+        raise ValueError(f"Refusing to read symlink/reparse point: {path}")
+    l_st = os.lstat(path)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"Not a regular file: {path}")
+        if l_st.st_ino and st.st_ino and (l_st.st_dev, l_st.st_ino) != (st.st_dev, st.st_ino):
+            raise ValueError(f"File swapped during open (TOCTOU): {path}")
         if st.st_size > max_bytes:
             raise ValueError(f"File exceeds size cap ({max_bytes:,} B): {path}")
         chunks = []
@@ -98,18 +115,24 @@ def read_bounded_bytes(path: Path, max_bytes: int) -> bytes:
         os.close(fd)
 
 
-def atomic_write_text(path: Path, text: str, force: bool = False) -> None:
-    """Write UTF-8 text atomically via temp file + fsync + os.replace; refuse symlinks."""
+def atomic_write_text(path: Path, text: str, force: bool = False, mode: int = 0o600) -> None:
+    """Write UTF-8 text atomically via unpredictable temp file + fsync + replace; refuse symlinks."""
+    if path.exists() and is_reparse_or_symlink(path):
+        raise FileExistsError(f"Refusing to write through symlink/reparse point: {path}")
     if path.is_symlink():
         raise FileExistsError(f"Refusing to write through symlink: {path}")
     if path.exists() and not force:
         raise FileExistsError(f"Refusing to overwrite existing file (pass --force): {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     data = text.encode("utf-8")
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(tmp, flags, 0o644)
+
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
     try:
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass
         view = memoryview(data)
         written = 0
         while written < len(data):
@@ -121,13 +144,17 @@ def atomic_write_text(path: Path, text: str, force: bool = False) -> None:
             os.fsync(fd)
         except OSError:
             pass
-    except BaseException:
         os.close(fd)
+        fd = -1
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
         raise
-    else:
-        os.close(fd)
-    os.replace(tmp, path)
